@@ -21,6 +21,7 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Toggle("Swipe with two fingers (skip tracks, open, close)", isOn: $settings.swipeGestures)
                 Toggle("Haptic feedback on the trackpad", isOn: $settings.hapticFeedback)
             }
 
@@ -32,6 +33,8 @@ struct SettingsView: View {
             }
 
             Section("Alerts") {
+                Toggle("Track changes", isOn: $settings.showTrackHUD)
+                    .disabled(!settings.showNowPlaying)
                 Toggle("Volume changes", isOn: $settings.showVolumeHUD)
                 Toggle("Brightness changes", isOn: $settings.showBrightnessHUD)
                 Toggle("Charging", isOn: $settings.showChargingHUD)
@@ -53,6 +56,7 @@ struct SettingsView: View {
                     Text("Built-in display (notch)").tag(false)
                     Text("Main display").tag(true)
                 }
+                Toggle("Follow the system's Reduce Motion setting", isOn: $settings.followReduceMotion)
                 Toggle("Show idle island on displays without a notch", isOn: $settings.showIdleNotchOnPlainDisplays)
                 Toggle("Show menu bar icon", isOn: $settings.showMenuBarIcon)
             }

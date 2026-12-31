@@ -15,9 +15,12 @@ enum HUD: Equatable {
     case lowBattery(level: Int)
     case bluetooth(name: String, symbol: String, connected: Bool)
     case timerDone
+    /// Title and artist, when the track changes. The view reads them live.
+    case track
 
     var kind: String {
         switch self {
+        case .track: "track"
         case .volume: "volume"
         case .brightness: "brightness"
         case .charging: "charging"
@@ -29,7 +32,7 @@ enum HUD: Equatable {
 
     var isBanner: Bool {
         switch self {
-        case .bluetooth, .timerDone: true
+        case .bluetooth, .timerDone, .track: true
         default: false
         }
     }
@@ -69,6 +72,8 @@ final class IslandModel {
     @ObservationIgnored private var brightnessTask: Task<Void, Never>?
     @ObservationIgnored private var pendingBrightness: Float?
     @ObservationIgnored private var brightnessQuietUntil = Date.distantPast
+    /// The last track that was playing; nil until the first report after launch.
+    @ObservationIgnored private var lastPlayedTrack: String?
 
     // MARK: Lifecycle
 
@@ -85,11 +90,16 @@ final class IslandModel {
             self?.hud = nil
         }
 
-        nowPlaying.start()
         battery.start()
         volume.start()
         brightness.start()
-        if settings.showBluetoothHUD { bluetooth.start() }
+        startOptionalServices()
+    }
+
+    /// Services that cost something while running only run when they're used.
+    private func startOptionalServices() {
+        if settings.showNowPlaying { nowPlaying.start() } else { nowPlaying.stop() }
+        if settings.showBluetoothHUD { bluetooth.start() } else { bluetooth.stop() }
     }
 
     func stop() {
@@ -97,7 +107,7 @@ final class IslandModel {
     }
 
     func settingsChanged() {
-        if settings.showBluetoothHUD { bluetooth.start() }
+        startOptionalServices()
         nowPlayingChanged()
     }
 
@@ -178,9 +188,8 @@ final class IslandModel {
             switch hud {
             case .volume, .brightness: return ears(Layout.volumeEar)
             case .charging, .lowBattery: return ears(Layout.batteryEar)
-            case .bluetooth: return ears(Layout.bannerEar, extra: Layout.bannerExtra)
-            case .timerDone:
-                return CGSize(width: max(Layout.alertWidth * u, nw + 2 * 60 * u), height: nh + Layout.alertExtra * u)
+            case .bluetooth, .track, .timerDone:
+                return CGSize(width: max(Layout.bannerWidth * u, nw + 2 * 60 * u), height: nh + Layout.bannerExtra * u)
             }
         case .expanded:
             return CGSize(width: expandedWidth, height: expandedHeight)
@@ -201,10 +210,10 @@ final class IslandModel {
         let u = geometry.unit
         switch p {
         case .idle: return (4 * u, 13 * u)  // Tucked behind the hardware notch.
-        case .compact: return (5 * u, 14 * u)
-        case .hud(let hud) where hud.isBanner: return (7 * u, 22 * u)
-        case .hud: return (5 * u, 14 * u)
-        case .expanded: return (9 * u, 30 * u)
+        case .compact: return (Layout.compactTopRadius * u, 14 * u)
+        case .hud(let hud) where hud.isBanner: return (Layout.bannerTopRadius * u, 22 * u)
+        case .hud: return (Layout.compactTopRadius * u, 14 * u)
+        case .expanded: return (Layout.expandedTopRadius * u, 30 * u)
         }
     }
 
@@ -217,6 +226,7 @@ final class IslandModel {
             rect.origin.y -= 3 * geometry.unit
             rect.size.height += 3 * geometry.unit
         }
+        rect.size.height += 1  // The pointer can sit exactly on the screen's top edge.
         return rect
     }
 
@@ -252,14 +262,39 @@ final class IslandModel {
         }
     }
 
+    /// Left/right skips tracks like flipping pages; down opens the island and up closes it.
+    func handleSwipe(_ direction: SwipeTracker.Direction) {
+        guard settings.swipeGestures else { return }
+        switch direction {
+        case .left, .right:
+            guard showsPlayer, !timer.isFinished else { return }
+            direction == .left ? nowPlaying.next() : nowPlaying.previous()
+            performHaptic()
+        case .down:
+            expand()
+        case .up:
+            hoverTask?.cancel()  // Don't let a pending hover open it right after.
+            if timer.isFinished {
+                timer.dismissAlert()
+            } else if isExpanded {
+                collapse()
+            } else {
+                hud = nil
+            }
+        }
+    }
+
     func expand() {
         guard !isExpanded, !timer.isFinished else { return }
         hudTask?.cancel()
         hud = nil
         isExpanded = true
-        if settings.hapticFeedback {
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-        }
+        performHaptic()
+    }
+
+    private func performHaptic() {
+        guard settings.hapticFeedback else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
     }
 
     func collapse() {
@@ -283,9 +318,13 @@ final class IslandModel {
     private func nowPlayingChanged() {
         guard settings.showNowPlaying, nowPlaying.track != nil else {
             musicHideTask?.cancel()
+            musicHideTask = nil
             musicVisible = false
+            if hud == .track { hud = nil }
+            if lastPlayedTrack == nil { lastPlayedTrack = "" }
             return
         }
+        announceTrackIfNew()
         if nowPlaying.isPlaying || !settings.hideMusicWhenPaused {
             musicHideTask?.cancel()
             musicHideTask = nil
@@ -298,6 +337,19 @@ final class IslandModel {
                 if !self.nowPlaying.isPlaying { self.musicVisible = false }
             }
         }
+    }
+
+    private func announceTrackIfNew() {
+        let key = nowPlaying.trackKey
+        guard let last = lastPlayedTrack else {
+            lastPlayedTrack = key  // Already playing when the app launched.
+            return
+        }
+        guard nowPlaying.isPlaying, key != last else { return }
+        lastPlayedTrack = key
+        // Alerts are more urgent than a title.
+        guard settings.showTrackHUD, hud == nil || hud == .track else { return }
+        show(.track, for: 2.8)
     }
 
     private func volumeChanged(_ level: Float, _ muted: Bool) {
@@ -374,6 +426,11 @@ final class IslandModel {
 
             self.show(.bluetooth(name: "AirPods Pro", symbol: BluetoothService.symbolForName("AirPods Pro"), connected: true), for: 3)
             await wait(3.6)
+
+            if self.showsPlayer {
+                self.show(.track, for: 3)
+                await wait(3.6)
+            }
 
             self.expand()
             await wait(4.5)

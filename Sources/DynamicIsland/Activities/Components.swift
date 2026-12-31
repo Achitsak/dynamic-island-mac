@@ -14,19 +14,41 @@ struct ArtworkView: View {
                     .aspectRatio(contentMode: .fill)
                     .transition(.opacity)
             } else {
-                LinearGradient(
-                    colors: [Color(white: 0.32), Color(white: 0.18)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.42, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.6))
+                Color(white: 0.17)
+                Symbol(name: "music.note", size: size * 0.42, weight: .medium)
+                    .foregroundStyle(.white.opacity(0.4))
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        // Keeps dark covers from melting into the black island.
+        .overlay {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+        }
         .animation(.easeInOut(duration: 0.3), value: image)
+    }
+}
+
+private struct SavesPowerKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct ReducesMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Low Power Mode is on: endless animations run at a lower frame rate.
+    var savesPower: Bool {
+        get { self[SavesPowerKey.self] }
+        set { self[SavesPowerKey.self] = newValue }
+    }
+
+    /// Reduce Motion is on and the island is set to follow it.
+    var reducesMotion: Bool {
+        get { self[ReducesMotionKey.self] }
+        set { self[ReducesMotionKey.self] = newValue }
     }
 }
 
@@ -36,20 +58,38 @@ struct WaveformView: NSViewRepresentable {
     let color: Color
     let isPlaying: Bool
     var bars = 4
+    @Environment(\.savesPower) private var savesPower
+    @Environment(\.reducesMotion) private var reducesMotion
 
     func makeNSView(context: Context) -> WaveformLayerView {
         WaveformLayerView(bars: bars)
     }
 
     func updateNSView(_ view: WaveformLayerView, context: Context) {
-        view.update(color: NSColor(color), playing: isPlaying)
+        let mode: WaveformLayerView.Mode = !isPlaying ? .resting
+            : reducesMotion ? .still
+            : .moving(framesPerSecond: savesPower ? 15 : 30)
+        view.update(color: NSColor(color), mode: mode)
     }
 }
 
 final class WaveformLayerView: NSView {
+    enum Mode: Equatable {
+        case resting  // Paused: a row of dots.
+        case still    // Playing, without the movement.
+        /// Bars this small look fluid at 30, so a 120 Hz display needn't run at full
+        /// speed for them. (Makes no difference on a 60 Hz display.)
+        case moving(framesPerSecond: Float)
+
+        var isMoving: Bool {
+            if case .moving = self { return true }
+            return false
+        }
+    }
+
     private static let envelope: [CGFloat] = [0.6, 0.95, 0.8, 1.0, 0.65]
     private var barLayers: [CALayer] = []
-    private var playing = false
+    private var mode = Mode.resting
 
     init(bars: Int) {
         super.init(frame: .zero)
@@ -83,24 +123,30 @@ final class WaveformLayerView: NSView {
             bar.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
             bar.position = CGPoint(x: CGFloat(index) * width * 1.7 + width / 2, y: bounds.midY)
             bar.cornerRadius = width / 2
-            if !playing { bar.transform = CATransform3DMakeScale(1, restScale, 1) }
+            if !mode.isMoving { bar.transform = stillTransform(index, in: mode) }
         }
         CATransaction.commit()
-        if playing { startWave() }
+        startWaveIfNeeded()
     }
 
-    func update(color: NSColor, playing: Bool) {
+    private func stillTransform(_ index: Int, in mode: Mode) -> CATransform3D {
+        let height = mode == .still ? Self.envelope[index % Self.envelope.count] * 0.8 : restScale
+        return CATransform3DMakeScale(1, height, 1)
+    }
+
+    func update(color: NSColor, mode: Mode) {
         let cgColor = color.cgColor
         for bar in barLayers where bar.backgroundColor != cgColor {
             bar.backgroundColor = cgColor
         }
-        guard playing != self.playing else { return }
-        self.playing = playing
-        playing ? startWave() : stopWave()
+        guard mode != self.mode else { return }
+        self.mode = mode
+        stopWave(settlingInto: mode)
+        startWaveIfNeeded()
     }
 
-    private func startWave() {
-        guard bounds.height > 0 else { return }
+    private func startWaveIfNeeded() {
+        guard case .moving(let framesPerSecond) = mode, bounds.height > 0 else { return }
         for (index, bar) in barLayers.enumerated() where bar.animation(forKey: "wave") == nil {
             let envelope = Self.envelope[index % Self.envelope.count]
             var values = (0..<9).map { _ in 0.22 + 0.78 * CGFloat.random(in: 0.12...1) * envelope }
@@ -113,16 +159,19 @@ final class WaveformLayerView: NSView {
             wave.repeatCount = .infinity
             wave.timeOffset = Double.random(in: 0...wave.duration)
             wave.isRemovedOnCompletion = false
+            wave.preferredFrameRateRange = CAFrameRateRange(
+                minimum: framesPerSecond / 2, maximum: framesPerSecond, preferred: framesPerSecond
+            )
             bar.transform = CATransform3DIdentity
             bar.add(wave, forKey: "wave")
         }
     }
 
-    private func stopWave() {
-        for bar in barLayers {
+    private func stopWave(settlingInto next: Mode) {
+        for (index, bar) in barLayers.enumerated() {
             if let current = bar.presentation()?.transform { bar.transform = current }
             bar.removeAnimation(forKey: "wave")
-            bar.transform = CATransform3DMakeScale(1, restScale, 1)
+            if !next.isMoving { bar.transform = stillTransform(index, in: next) }
         }
     }
 }
@@ -246,7 +295,32 @@ final class MarqueeView: NSView {
         scroll.duration = pause + travel
         scroll.repeatCount = .infinity
         scroll.isRemovedOnCompletion = false
+        scroll.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         strip.add(scroll, forKey: "scroll")
+    }
+}
+
+/// Like `.periodic`, but draws only once while there is nothing to follow (paused).
+struct TickSchedule: TimelineSchedule {
+    let interval: TimeInterval
+    let isRunning: Bool
+    /// Ticks land a whole number of intervals away from this moment.
+    var anchor: Date?
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        var next: Date? = start
+        var isFirst = true
+        return AnyIterator {
+            guard let current = next else { return nil }
+            var step = interval
+            if isFirst, let anchor {
+                let phase = anchor.timeIntervalSince(current).truncatingRemainder(dividingBy: interval)
+                step = phase > 0 ? phase : phase + interval
+            }
+            isFirst = false
+            next = isRunning ? current.addingTimeInterval(step) : nil
+            return current
+        }
     }
 }
 
@@ -316,35 +390,102 @@ struct Symbol: View {
     let name: String
     let size: CGFloat
     var weight: NSFont.Weight = .semibold
+    /// Lights up part of the symbol, like the waves of a speaker (0…1).
+    var level: Double?
 
     @MainActor private static var cache: [String: NSImage] = [:]
 
     var body: some View {
-        Image(nsImage: Self.image(name, size, weight))
+        Image(nsImage: Self.image(name, size, weight, level))
             .renderingMode(.template)
     }
 
-    @MainActor private static func image(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight) -> NSImage {
-        let key = "\(name)|\(size)|\(weight.rawValue)"
+    @MainActor private static func image(_ name: String, _ size: CGFloat, _ weight: NSFont.Weight, _ level: Double?) -> NSImage {
+        let key = "\(name)|\(size)|\(weight.rawValue)|\(level ?? -1)"
         if let cached = cache[key] { return cached }
         let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration) ?? NSImage()
+        let symbol = level.map { NSImage(systemSymbolName: name, variableValue: $0, accessibilityDescription: nil) }
+            ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        let image = symbol?.withSymbolConfiguration(configuration) ?? NSImage()
         image.isTemplate = true
         cache[key] = image
         return image
     }
 }
 
+/// Changes symbol like the system's controls do: one shrinks away as the other grows in.
+struct SwapSymbol: View {
+    let name: String
+    let size: CGFloat
+    var weight: NSFont.Weight = .semibold
+
+    var body: some View {
+        ZStack {
+            Symbol(name: name, size: size, weight: weight)
+                .id(name)
+                .transition(.scale(scale: 0.4).combined(with: .opacity))
+        }
+        .animation(.spring(duration: 0.3, bounce: 0.25), value: name)
+    }
+}
+
+/// Content settles into focus just behind the island as it opens, row after row. It
+/// waits for whatever was there before to clear.
+struct Reveal: ViewModifier {
+    var order = 0
+    @State private var shown = false
+    @Environment(\.ui) private var ui
+    @Environment(\.reducesMotion) private var reducesMotion
+
+    func body(content: Content) -> some View {
+        let settled = shown || reducesMotion
+        content
+            .blur(radius: settled ? 0 : ui(5))
+            .offset(y: settled ? 0 : -ui(8))
+            .opacity(shown ? 1 : 0)
+            .onAppear {
+                withAnimation(.smooth(duration: 0.38).delay(0.09 + 0.04 * Double(order))) { shown = true }
+            }
+    }
+}
+
+/// Appears with a small bounce, for the detail that confirms something.
+struct PopIn: ViewModifier {
+    var delay: Double = 0.18
+    @State private var shown = false
+    @Environment(\.reducesMotion) private var reducesMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(shown || reducesMotion ? 1 : 0.3)
+            .opacity(shown ? 1 : 0)
+            .onAppear {
+                withAnimation(.spring(duration: 0.42, bounce: 0.42).delay(delay)) { shown = true }
+            }
+    }
+}
+
 struct ControlButton: View {
     let symbol: String
     let size: CGFloat
+    /// Skip buttons lean in their direction when pressed.
+    var lean: CGFloat = 0
     let action: () -> Void
     @State private var hovering = false
+    @State private var offset: CGFloat = 0
 
     var body: some View {
-        Button(action: action) {
-            Symbol(name: symbol, size: size)
+        Button {
+            action()
+            guard lean != 0 else { return }
+            withAnimation(.easeOut(duration: 0.1)) {
+                offset = lean
+            } completion: {
+                withAnimation(.spring(duration: 0.4, bounce: 0.45)) { offset = 0 }
+            }
+        } label: {
+            SwapSymbol(name: symbol, size: size)
+                .offset(x: offset)
                 .foregroundStyle(.white)
                 .frame(width: size * 1.9, height: size * 1.9)
                 .background(Circle().fill(Color.white.opacity(hovering ? 0.12 : 0)))
@@ -356,38 +497,43 @@ struct ControlButton: View {
     }
 }
 
-struct CircleButton: View {
-    let symbol: String
-    let tint: Color
+struct CircleButton<Label: View>: View {
     let action: () -> Void
+    @ViewBuilder let label: () -> Label
     @Environment(\.ui) private var ui
+    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Symbol(name: symbol, size: ui(13), weight: .bold)
-                .foregroundStyle(tint)
+            label()
+                .foregroundStyle(.white)
                 .frame(width: ui(32), height: ui(32))
-                .background(Circle().fill(tint.opacity(0.22)))
+                .background(Circle().fill(.white.opacity(hovering ? 0.26 : 0.18)))
+                .contentShape(Circle())
         }
         .buttonStyle(PressScaleStyle())
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
     }
 }
 
-struct PresetChip: View {
-    let title: String
+/// A round timer preset, like the ones in the Timers app.
+struct PresetButton: View {
+    let minutes: Int
     let action: () -> Void
     @Environment(\.ui) private var ui
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: ui(12), weight: .semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, ui(10))
-                .frame(height: ui(26))
-                .background(Capsule().fill(Color.white.opacity(hovering ? 0.22 : 0.12)))
+            Text("\(minutes)")
+                .font(.system(size: ui(13), weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.timerOrange)
+                .frame(width: ui(30), height: ui(30))
+                .background(Circle().fill(Color.timerOrange.opacity(hovering ? 0.32 : 0.2)))
+                .contentShape(Circle())
         }
+        .accessibilityLabel("Start a \(minutes) minute timer")
         .buttonStyle(PressScaleStyle())
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
@@ -407,17 +553,21 @@ struct BatteryGlyph: View {
     let level: Int
     let tint: Color
     var showsBolt = false
+    /// Fills up from empty when it appears.
+    var fillsIn = false
+    @State private var filled = false
     @Environment(\.ui) private var ui
 
     var body: some View {
         let width = ui(25), height = ui(12.5), inset = ui(2)
+        let shown = fillsIn && !filled ? 0 : min(max(level, 0), 100)
         HStack(spacing: ui(1.5)) {
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: ui(4), style: .continuous)
                     .stroke(Color.white.opacity(0.38), lineWidth: ui(1.1))
                 RoundedRectangle(cornerRadius: ui(2.4), style: .continuous)
                     .fill(tint)
-                    .frame(width: max(ui(2), (width - inset * 2) * CGFloat(min(max(level, 0), 100)) / 100))
+                    .frame(width: max(ui(2), (width - inset * 2) * CGFloat(shown) / 100))
                     .padding(inset)
             }
             .frame(width: width, height: height)
@@ -432,6 +582,10 @@ struct BatteryGlyph: View {
             Capsule()
                 .fill(Color.white.opacity(0.38))
                 .frame(width: ui(1.8), height: ui(4.5))
+        }
+        .onAppear {
+            guard fillsIn else { return }
+            withAnimation(.smooth(duration: 0.8).delay(0.2)) { filled = true }
         }
     }
 }

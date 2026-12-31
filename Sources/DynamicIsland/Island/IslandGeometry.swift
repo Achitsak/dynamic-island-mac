@@ -76,30 +76,43 @@ extension EnvironmentValues {
 
 /// Base layout metrics (multiplied by `IslandGeometry.unit`).
 enum Layout {
+    // Side paddings count from the island's frame, but its sides are drawn further in, by
+    // the flare at the top (`topRadius`). What's left should be about the bottom corner's
+    // radius minus the content's own, so that the two curves run parallel.
+
     // Compact "ears" on each side of the notch: outer padding + content + notchMargin.
     static let notchMargin: CGFloat = 5
+    static let compactTopRadius: CGFloat = 5
+    static let artworkInset = compactTopRadius + 8
+    static let earPadding = compactTopRadius + 11
     static let musicEar: CGFloat = 40
-    static let timerEar: CGFloat = 60
-    static let musicTimerEar: CGFloat = 72
-    static let chargingEar: CGFloat = 68
-    static let volumeEar: CGFloat = 86
-    static let batteryEar: CGFloat = 84
-    static let bannerEar: CGFloat = 66
-    static let bannerExtra: CGFloat = 28
+    static let timerEar: CGFloat = 62
+    static let musicTimerEar: CGFloat = 75
+    static let chargingEar: CGFloat = 70
+    static let volumeEar: CGFloat = 88
+    static let batteryEar: CGFloat = 86
 
     // Expanded island.
-    static let expandedWidth: CGFloat = 400
-    static let expandedMinEar: CGFloat = 92
-    static let sidePadding: CGFloat = 18
+    static let expandedWidth: CGFloat = 416
+    static let expandedMinEar: CGFloat = 100
+    static let expandedTopRadius: CGFloat = 9
+    static let sidePadding = expandedTopRadius + 17
+    static let rowTopPadding: CGFloat = 6
     static let playerHeight: CGFloat = 128
+    static let playerImage: CGFloat = 54
+    static let waveform = CGSize(width: 22, height: 17)
     static let placeholderHeight: CGFloat = 64
     static let timerRowHeight: CGFloat = 54
-    static let presetsHeight: CGFloat = 40
+    static let presetsHeight: CGFloat = 44
     static let bottomPadding: CGFloat = 10
 
-    // Timer finished alert.
-    static let alertWidth: CGFloat = 340
-    static let alertExtra: CGFloat = 56
+    // Banners: track changes, Bluetooth devices, timer finished.
+    static let bannerWidth: CGFloat = 346
+    static let bannerExtra: CGFloat = 59
+    static let bannerTopRadius: CGFloat = 7
+    static let bannerPadding = bannerTopRadius + 14
+    static let bannerImage: CGFloat = 40
+    static let bannerImageTop: CGFloat = 5
 
     // Hover nudge (only used when hover doesn't expand).
     static let hoverGrowX: CGFloat = 8

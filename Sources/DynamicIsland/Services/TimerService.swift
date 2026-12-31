@@ -61,6 +61,19 @@ final class TimerService {
         run(until: Date().addingTimeInterval(remaining))
     }
 
+    func add(seconds: TimeInterval) {
+        switch state {
+        case .running(let end):
+            total += seconds
+            run(until: end.addingTimeInterval(seconds))
+        case .paused(let remaining):
+            total += seconds
+            state = .paused(remaining: remaining + seconds)
+        case .idle, .finished:
+            break
+        }
+    }
+
     func cancel() {
         finishTask?.cancel()
         stopAlarm()

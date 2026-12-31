@@ -11,131 +11,107 @@ struct HUDView: View {
         switch hud {
         case .volume(let level, let muted):
             levelHUD(
-                symbol: Self.speakerSymbol(level: level, muted: muted),
+                // Lights one more wave per third, without the symbol changing size.
+                symbol: muted
+                    ? Symbol(name: "speaker.slash.fill", size: ui(13))
+                    : Symbol(name: "speaker.wave.3.fill", size: ui(13), level: Double((level * 3).rounded(.up) / 3)),
                 label: muted ? "Muted" : Self.percent(level),
                 value: muted ? 0 : level
             )
 
         case .brightness(let level):
-            levelHUD(symbol: level < 0.5 ? "sun.min.fill" : "sun.max.fill", label: Self.percent(level), value: level)
+            levelHUD(
+                symbol: Symbol(name: level < 0.5 ? "sun.min.fill" : "sun.max.fill", size: ui(13)),
+                label: Self.percent(level),
+                value: level
+            )
 
         case .charging(let level):
-            ears {
-                Text("Charging")
-                    .font(.system(size: ui(13), weight: .semibold))
-                    .foregroundStyle(Color.islandGreen)
-            } trailing: {
-                HStack(spacing: ui(5)) {
-                    Text("\(level)%")
-                        .font(.system(size: ui(13), weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.islandGreen)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    BatteryGlyph(level: level, tint: .islandGreen, showsBolt: true)
-                }
-            }
+            batteryHUD("Charging", level: level, tint: .islandGreen, isCharging: true)
 
         case .lowBattery(let level):
-            ears {
-                Text("Low Battery")
-                    .font(.system(size: ui(12.5), weight: .semibold))
-                    .foregroundStyle(Color.islandRed)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+            batteryHUD("Low Battery", level: level, tint: .islandRed, isCharging: false)
+
+        case .bluetooth(let name, let symbol, let connected):
+            Banner(title: name, subtitle: connected ? "Connected" : "Disconnected", notchHeight: model.geometry.notchHeight) {
+                Symbol(name: symbol, size: ui(26), weight: .regular)
+                    .foregroundStyle(.white.opacity(connected ? 1 : 0.55))
             } trailing: {
-                HStack(spacing: ui(5)) {
-                    Text("\(level)%")
-                        .font(.system(size: ui(13), weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.islandRed)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    BatteryGlyph(level: level, tint: .islandRed)
+                if connected {
+                    Symbol(name: "checkmark.circle.fill", size: ui(20))
+                        .foregroundStyle(Color.islandGreen)
+                        .modifier(PopIn())
                 }
             }
 
-        case .bluetooth(let name, let symbol, let connected):
-            VStack(spacing: 0) {
-                ears {
-                    Symbol(name: symbol, size: ui(17), weight: .medium)
-                        .foregroundStyle(.white)
-                } trailing: {
-                    Symbol(name: connected ? "checkmark.circle.fill" : "minus.circle.fill", size: ui(16))
-                        .foregroundStyle(connected ? Color.islandGreen : Color.islandSecondary)
-                }
-                .frame(height: model.geometry.notchHeight)
-
-                HStack(spacing: ui(6)) {
-                    Text(name)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(connected ? "Connected" : "Disconnected")
-                        .foregroundStyle(Color.islandSecondary)
-                        .fixedSize()
-                }
-                .font(.system(size: ui(13), weight: .semibold))
-                .padding(.horizontal, ui(20))
-                .frame(maxHeight: .infinity)
-                .padding(.bottom, ui(4))
+        case .track:
+            Banner(
+                title: model.nowPlaying.track?.title ?? "",
+                subtitle: model.nowPlaying.track?.artist ?? "",
+                notchHeight: model.geometry.notchHeight
+            ) {
+                Color.clear
+            } trailing: {
+                Color.clear.frame(width: ui(Layout.waveform.width), height: ui(Layout.waveform.height))
             }
 
         case .timerDone:
-            VStack(spacing: 0) {
-                Color.clear.frame(height: model.geometry.notchHeight)
-                HStack(spacing: ui(12)) {
-                    ZStack {
-                        Circle().fill(Color.timerOrange.opacity(0.2))
-                        Symbol(name: "timer", size: ui(17))
-                            .foregroundStyle(Color.timerOrange)
-                    }
+            Banner(title: "Timer Done", subtitle: timerLength, notchHeight: model.geometry.notchHeight) {
+                Symbol(name: "timer", size: ui(20))
+                    .foregroundStyle(Color.timerOrange)
                     .frame(width: ui(40), height: ui(40))
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Timer")
-                            .font(.system(size: ui(12), weight: .medium))
-                            .foregroundStyle(Color.islandSecondary)
-                        Text("Done")
-                            .font(.system(size: ui(21), weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    Spacer(minLength: ui(8))
-                    Button {
-                        model.timer.dismissAlert()
-                    } label: {
-                        Text("Stop")
-                            .font(.system(size: ui(14), weight: .semibold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, ui(20))
-                            .frame(height: ui(32))
-                            .background(Capsule().fill(Color.timerOrange))
-                    }
-                    .buttonStyle(PressScaleStyle())
+                    .background(Circle().fill(Color.timerOrange.opacity(0.2)))
+                    .modifier(PopIn(delay: 0.1))
+            } trailing: {
+                Button {
+                    model.timer.dismissAlert()
+                } label: {
+                    Text("Stop")
+                        .font(.system(size: ui(14), weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, ui(20))
+                        .frame(height: ui(34))
+                        .background(Capsule().fill(Color.timerOrange))
                 }
-                .padding(.horizontal, ui(Layout.sidePadding))
-                .frame(maxHeight: .infinity)
-                .padding(.bottom, ui(6))
+                .buttonStyle(PressScaleStyle())
             }
         }
+    }
+
+    /// "25 min"
+    private var timerLength: String {
+        Duration.seconds(model.timer.total.rounded())
+            .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
     }
 
     private static func percent(_ level: Float) -> String {
         "\(Int((level * 100).rounded()))%"
     }
 
-    private static func speakerSymbol(level: Float, muted: Bool) -> String {
-        if muted { return "speaker.slash.fill" }
-        switch level {
-        case ..<0.01: return "speaker.fill"
-        case ..<0.34: return "speaker.wave.1.fill"
-        case ..<0.67: return "speaker.wave.2.fill"
-        default: return "speaker.wave.3.fill"
+    /// The label stays neutral; colour is kept for the value.
+    private func batteryHUD(_ title: String, level: Int, tint: Color, isCharging: Bool) -> some View {
+        ears {
+            Text(title)
+                .font(.system(size: ui(13), weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        } trailing: {
+            HStack(spacing: ui(5)) {
+                Text("\(level)%")
+                    .font(.system(size: ui(13), weight: .semibold).monospacedDigit())
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                BatteryGlyph(level: level, tint: tint, showsBolt: isCharging, fillsIn: isCharging)
+            }
         }
     }
 
-    private func levelHUD(symbol: String, label: String, value: Float) -> some View {
+    private func levelHUD(symbol: Symbol, label: String, value: Float) -> some View {
         ears {
             HStack(spacing: ui(6)) {
-                Symbol(name: symbol, size: ui(13))
-                    .frame(width: ui(19), alignment: .leading)
+                symbol.frame(width: ui(21), alignment: .leading)
                 Text(label)
                     .font(.system(size: ui(13), weight: .semibold).monospacedDigit())
                     .fixedSize()
@@ -154,8 +130,43 @@ struct HUDView: View {
             Color.clear.frame(width: notchGap)
             trailing().frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, ui(14))
+        .padding(.horizontal, ui(Layout.earPadding))
         .frame(height: model.geometry.notchHeight)
+    }
+}
+
+/// The one layout for everything that drops down from the notch: a picture, two
+/// lines of text and something on the right.
+private struct Banner<Leading: View, Trailing: View>: View {
+    let title: String
+    let subtitle: String
+    let notchHeight: CGFloat
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+    @Environment(\.ui) private var ui
+
+    var body: some View {
+        HStack(spacing: ui(12)) {
+            leading()
+                .frame(width: ui(Layout.bannerImage), height: ui(Layout.bannerImage))
+            VStack(alignment: .leading, spacing: ui(1)) {
+                Text(title)
+                    .font(.system(size: ui(14), weight: .semibold))
+                    .foregroundStyle(.white)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: ui(12.5)))
+                        .foregroundStyle(Color.islandSecondary)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: ui(8))
+            trailing()
+        }
+        .modifier(Reveal())
+        .padding(.horizontal, ui(Layout.bannerPadding))
+        .padding(.top, notchHeight + ui(Layout.bannerImageTop))
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -171,6 +182,7 @@ private struct LevelBar: View {
                     .frame(width: max(geo.size.height, geo.size.width * min(max(value, 0), 1)))
                     .opacity(value > 0 ? 1 : 0)
             }
+            .animation(.smooth(duration: 0.22), value: value)
         }
     }
 }

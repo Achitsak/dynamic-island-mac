@@ -1,50 +1,28 @@
 import SwiftUI
 
-struct CompactMusicView: View {
-    let nowPlaying: NowPlayingService
-    let ns: Namespace.ID
-    let notchGap: CGFloat
-    @Environment(\.ui) private var ui
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ArtworkView(image: nowPlaying.artwork, size: ui(22), radius: ui(6))
-                .matchedGeometryEffect(id: "artwork", in: ns)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Color.clear.frame(width: notchGap)
-            WaveformView(color: nowPlaying.accent, isPlaying: nowPlaying.isPlaying, bars: 4)
-                .frame(width: ui(18), height: ui(14))
-                .matchedGeometryEffect(id: "waveform", in: ns)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .padding(.horizontal, ui(13))
-    }
-}
-
 /// Countdown on the right. On the left: the album art when music is also
-/// playing, otherwise a timer glyph.
+/// playing, otherwise the time left as a ring.
 struct CompactTimerView: View {
     let timer: TimerService
-    let nowPlaying: NowPlayingService?
-    let ns: Namespace.ID
+    let leavesRoomForArtwork: Bool
     let notchGap: CGFloat
     @Environment(\.ui) private var ui
 
     var body: some View {
         HStack(spacing: 0) {
             Group {
-                if let nowPlaying {
-                    ArtworkView(image: nowPlaying.artwork, size: ui(22), radius: ui(6))
-                        .matchedGeometryEffect(id: "artwork", in: ns)
+                if leavesRoomForArtwork {
+                    Color.clear
                 } else {
-                    Symbol(name: timer.isPaused ? "pause.fill" : "timer", size: ui(14))
-                        .foregroundStyle(Color.timerOrange)
+                    TimerRing(timer: timer, size: ui(17), lineWidth: ui(2.6)) {
+                        if timer.isPaused { Symbol(name: "pause.fill", size: ui(7), weight: .bold) }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Color.clear.frame(width: notchGap)
             HStack(spacing: ui(4)) {
-                if nowPlaying != nil {
+                if leavesRoomForArtwork {
                     Symbol(name: timer.isPaused ? "pause.fill" : "timer", size: ui(11), weight: .bold)
                 }
                 CountdownText(timer: timer)
@@ -55,7 +33,7 @@ struct CompactTimerView: View {
             .foregroundStyle(Color.timerOrange)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, ui(nowPlaying == nil ? 14 : 13))
+        .padding(.horizontal, ui(Layout.earPadding))
     }
 }
 
@@ -97,7 +75,30 @@ struct CompactChargingView: View {
         .font(.system(size: ui(13), weight: .semibold).monospacedDigit())
         .lineLimit(1)
         .minimumScaleFactor(0.8)
-        .padding(.horizontal, ui(14))
+        .padding(.horizontal, ui(Layout.earPadding))
+    }
+}
+
+/// Empties as the timer runs, in steps too small to notice.
+struct TimerRing<Content: View>: View {
+    let timer: TimerService
+    let size: CGFloat
+    let lineWidth: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        TimelineView(TickSchedule(interval: max(1, timer.total / 120), isRunning: !timer.isPaused)) { context in
+            ZStack {
+                Circle().stroke(Color.timerOrange.opacity(0.28), lineWidth: lineWidth)
+                Circle()
+                    .trim(from: 0, to: timer.fractionRemaining(at: context.date))
+                    .stroke(Color.timerOrange, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                content().foregroundStyle(Color.timerOrange)
+            }
+            .padding(lineWidth / 2)
+        }
+        .frame(width: size, height: size)
     }
 }
 
@@ -115,8 +116,9 @@ struct CountdownText: View {
 }
 
 extension Color {
+    // The system's colours as they appear in dark mode.
     static let timerOrange = Color(red: 1.0, green: 0.62, blue: 0.04)
-    static let islandGreen = Color(red: 0.2, green: 0.84, blue: 0.29)
+    static let islandGreen = Color(red: 0.19, green: 0.82, blue: 0.35)
     static let islandRed = Color(red: 1.0, green: 0.27, blue: 0.23)
-    static let islandSecondary = Color.white.opacity(0.55)
+    static let islandSecondary = Color(red: 0.92, green: 0.92, blue: 0.96).opacity(0.6)
 }

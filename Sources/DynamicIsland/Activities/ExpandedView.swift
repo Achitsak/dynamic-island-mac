@@ -2,26 +2,29 @@ import SwiftUI
 
 struct ExpandedView: View {
     let model: IslandModel
-    let ns: Namespace.ID
     @Environment(\.ui) private var ui
 
     var body: some View {
         VStack(spacing: 0) {
             ExpandedHeader(model: model)
+                .modifier(Reveal(order: 1))
                 .frame(height: model.geometry.notchHeight)
             if model.timer.isActive {
                 TimerRow(timer: model.timer)
+                    .modifier(Reveal(order: 0))
                     .frame(height: ui(Layout.timerRowHeight))
             }
             if model.showsPlayer {
-                PlayerView(nowPlaying: model.nowPlaying, ns: ns)
+                PlayerView(nowPlaying: model.nowPlaying)
                     .frame(height: ui(Layout.playerHeight))
             } else {
                 NothingPlayingView(nowPlaying: model.nowPlaying)
+                    .modifier(Reveal(order: 1))
                     .frame(height: ui(Layout.placeholderHeight))
             }
             if !model.timer.isActive {
                 TimerPresetsView(timer: model.timer)
+                    .modifier(Reveal(order: 3))
                     .frame(height: ui(Layout.presetsHeight))
             }
             Spacer(minLength: 0)
@@ -90,16 +93,12 @@ private struct BatteryStatus: View {
 
 private struct PlayerView: View {
     let nowPlaying: NowPlayingService
-    let ns: Namespace.ID
     @Environment(\.ui) private var ui
 
     var body: some View {
         VStack(spacing: ui(8)) {
             HStack(spacing: ui(12)) {
-                ArtworkView(image: nowPlaying.artwork, size: ui(54), radius: ui(12))
-                    .matchedGeometryEffect(id: "artwork", in: ns)
-                    .onTapGesture { nowPlaying.openSourceApp() }
-                    .help("Open \(nowPlaying.appName ?? "player")")
+                Color.clear.frame(width: ui(Layout.playerImage))
 
                 VStack(alignment: .leading, spacing: ui(1)) {
                     MarqueeText(
@@ -113,21 +112,20 @@ private struct PlayerView: View {
                         text: nowPlaying.track?.artist ?? "",
                         size: ui(12.5),
                         weight: .regular,
-                        color: NSColor(white: 1, alpha: 0.55),
+                        color: NSColor(Color.islandSecondary),
                         height: ui(16)
                     )
                 }
                 .id(nowPlaying.trackKey)
-                .transition(.opacity)
+                .transition(.softSwap)
+                .modifier(Reveal(order: 0))
 
-                WaveformView(color: nowPlaying.accent, isPlaying: nowPlaying.isPlaying, bars: 5)
-                    .frame(width: ui(22), height: ui(17))
-                    .matchedGeometryEffect(id: "waveform", in: ns)
+                Color.clear.frame(width: ui(Layout.waveform.width))
             }
-            .frame(height: ui(54))
-            .animation(.easeInOut(duration: 0.25), value: nowPlaying.trackKey)
+            .frame(height: ui(Layout.playerImage))
+            .animation(.smooth(duration: 0.35), value: nowPlaying.trackKey)
 
-            TimelineView(.periodic(from: .now, by: 0.5)) { context in
+            TimelineView(TickSchedule(interval: 0.5, isRunning: nowPlaying.isPlaying)) { context in
                 ProgressRow(
                     elapsed: nowPlaying.elapsed(at: context.date),
                     duration: nowPlaying.track?.duration ?? 0,
@@ -135,17 +133,19 @@ private struct PlayerView: View {
                 )
             }
             .frame(height: ui(14))
+            .modifier(Reveal(order: 1))
 
-            HStack(spacing: ui(26)) {
-                ControlButton(symbol: "backward.fill", size: ui(15)) { nowPlaying.previous() }
-                ControlButton(symbol: nowPlaying.isPlaying ? "pause.fill" : "play.fill", size: ui(20)) {
+            HStack(spacing: ui(30)) {
+                ControlButton(symbol: "backward.fill", size: ui(17), lean: -ui(4)) { nowPlaying.previous() }
+                ControlButton(symbol: nowPlaying.isPlaying ? "pause.fill" : "play.fill", size: ui(23)) {
                     nowPlaying.togglePlayPause()
                 }
-                ControlButton(symbol: "forward.fill", size: ui(15)) { nowPlaying.next() }
+                ControlButton(symbol: "forward.fill", size: ui(17), lean: ui(4)) { nowPlaying.next() }
             }
             .frame(height: ui(32))
+            .modifier(Reveal(order: 2))
         }
-        .padding(.top, ui(6))
+        .padding(.top, ui(Layout.rowTopPadding))
         .padding(.horizontal, ui(Layout.sidePadding))
         .frame(maxHeight: .infinity, alignment: .top)
     }
@@ -157,20 +157,14 @@ private struct NothingPlayingView: View {
 
     var body: some View {
         HStack(spacing: ui(12)) {
-            ArtworkView(image: nil, size: ui(48), radius: ui(11))
-            VStack(alignment: .leading, spacing: ui(2)) {
-                Text("Not Playing")
-                    .font(.system(size: ui(14), weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("Play something in Music, Spotify or a browser")
-                    .font(.system(size: ui(11.5)))
-                    .foregroundStyle(Color.islandSecondary)
-                    .lineLimit(2)
-            }
+            ArtworkView(image: nil, size: ui(48), radius: ui(10))
+            Text("Not Playing")
+                .font(.system(size: ui(14), weight: .semibold))
+                .foregroundStyle(Color.islandSecondary)
             Spacer(minLength: ui(8))
             ControlButton(symbol: "play.fill", size: ui(18)) { nowPlaying.play() }
         }
-        .padding(.top, ui(6))
+        .padding(.top, ui(Layout.rowTopPadding))
         .padding(.horizontal, ui(Layout.sidePadding))
         .frame(maxHeight: .infinity, alignment: .top)
     }
@@ -178,46 +172,63 @@ private struct NothingPlayingView: View {
 
 // MARK: - Timer
 
+/// The time left runs around the pause button, as in the Timers app.
 private struct TimerRow: View {
     let timer: TimerService
     @Environment(\.ui) private var ui
 
     var body: some View {
         HStack(spacing: ui(12)) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                ZStack {
-                    Circle().stroke(Color.timerOrange.opacity(0.25), lineWidth: ui(3))
-                    Circle()
-                        .trim(from: 0, to: timer.fractionRemaining(at: context.date))
-                        .stroke(Color.timerOrange, style: StrokeStyle(lineWidth: ui(3), lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Image(systemName: "timer")
-                        .font(.system(size: ui(14), weight: .semibold))
-                        .foregroundStyle(Color.timerOrange)
+            Button { timer.isPaused ? timer.resume() : timer.pause() } label: {
+                TimerRing(timer: timer, size: ui(38), lineWidth: ui(3)) {
+                    SwapSymbol(name: timer.isPaused ? "play.fill" : "pause.fill", size: ui(13), weight: .bold)
                 }
+                .contentShape(Circle())
             }
-            .frame(width: ui(34), height: ui(34))
+            .buttonStyle(PressScaleStyle())
+            .accessibilityLabel(timer.isPaused ? "Resume" : "Pause")
 
-            VStack(alignment: .leading, spacing: 0) {
-                Text(timer.isPaused ? "Paused" : "Timer")
-                    .font(.system(size: ui(11), weight: .medium))
-                    .foregroundStyle(Color.islandSecondary)
-                CountdownText(timer: timer)
-                    .font(.system(size: ui(21), weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.timerOrange)
-                    .lineLimit(1)
-            }
+            RollingCountdown(timer: timer)
+                .font(.system(size: ui(27), weight: .regular).monospacedDigit())
+                .foregroundStyle(Color.timerOrange.opacity(timer.isPaused ? 0.55 : 1))
+                .animation(.easeInOut(duration: 0.2), value: timer.isPaused)
 
             Spacer(minLength: ui(8))
 
-            CircleButton(symbol: timer.isPaused ? "play.fill" : "pause.fill", tint: .timerOrange) {
-                timer.isPaused ? timer.resume() : timer.pause()
+            CircleButton(action: { timer.add(seconds: 60) }) {
+                Text("+1m").font(.system(size: ui(11.5), weight: .semibold))
             }
-            CircleButton(symbol: "xmark", tint: .white) { timer.cancel() }
+            .accessibilityLabel("Add a minute")
+            CircleButton(action: { timer.cancel() }) {
+                Symbol(name: "xmark", size: ui(13), weight: .bold)
+            }
+            .accessibilityLabel("Cancel timer")
         }
-        .padding(.top, ui(6))
+        .padding(.top, ui(Layout.rowTopPadding))
         .padding(.horizontal, ui(Layout.sidePadding))
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Digits roll as they change. That redraws every second, so it's only used while
+/// the island is open; the compact countdown is plain text.
+private struct RollingCountdown: View {
+    let timer: TimerService
+
+    private var end: Date? {
+        if case .running(let end) = timer.state { return end }
+        return nil
+    }
+
+    var body: some View {
+        // A hair after each full second, so rounding never lands on the wrong side of it.
+        TimelineView(TickSchedule(interval: 1, isRunning: end != nil, anchor: end?.addingTimeInterval(0.02))) { context in
+            let text = TimerService.format(timer.remaining(at: context.date))
+            Text(text)
+                .contentTransition(.numericText(countsDown: true))
+                .animation(.snappy(duration: 0.3), value: text)
+                .lineLimit(1)
+        }
     }
 }
 
@@ -226,13 +237,18 @@ private struct TimerPresetsView: View {
     @Environment(\.ui) private var ui
 
     var body: some View {
-        HStack(spacing: ui(7)) {
-            Label("Timer", systemImage: "timer")
-                .font(.system(size: ui(12), weight: .medium))
-                .foregroundStyle(Color.islandSecondary)
+        HStack(spacing: ui(8)) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Timer")
+                    .font(.system(size: ui(12.5), weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("Minutes")
+                    .font(.system(size: ui(11)))
+                    .foregroundStyle(Color.islandSecondary)
+            }
             Spacer(minLength: ui(6))
             ForEach([1, 5, 10, 15, 25], id: \.self) { minutes in
-                PresetChip(title: "\(minutes)m") { timer.start(seconds: TimeInterval(minutes * 60)) }
+                PresetButton(minutes: minutes) { timer.start(seconds: TimeInterval(minutes * 60)) }
             }
         }
         .padding(.top, ui(8))

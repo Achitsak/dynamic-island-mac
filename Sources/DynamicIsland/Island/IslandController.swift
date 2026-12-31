@@ -33,7 +33,48 @@ final class IslandPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+/// An invisible window over the island that reports the pointer arriving, so the app
+/// sleeps while the pointer moves anywhere else on screen. The island's own window
+/// can't do this: it is larger than the island and has to let clicks through.
+final class PointerSensor: NSPanel {
+    var onPointer: (() -> Void)?
+    var onClick: (() -> Void)?
+
+    init(above panel: NSPanel) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
+        collectionBehavior = panel.collectionBehavior
+        isMovable = false
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        animationBehavior = .none
+        ignoresMouseEvents = false  // Set explicitly, or clicks pass through clear windows.
+
+        let view = NSView()
+        view.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self
+        ))
+        contentView = view
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    override func mouseEntered(with event: NSEvent) { onPointer?() }
+    override func mouseMoved(with event: NSEvent) { onPointer?() }
+    // Only when a click beats the pointer events; normally the island is in charge by then.
+    override func mouseDown(with event: NSEvent) { onPointer?(); onClick?() }
+    override func rightMouseDown(with event: NSEvent) { onPointer?() }
+}
+
 final class IslandHostingView<Content: View>: NSHostingView<Content> {
+    var onSwipe: ((SwipeTracker.Direction) -> Void)?
+    private var swipe = SwipeTracker()
+
     required init(rootView: Content) {
         super.init(rootView: rootView)
     }
@@ -43,28 +84,38 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func scrollWheel(with event: NSEvent) {
+        if let direction = swipe.track(event) { onSwipe?(direction) }
+    }
 }
 
 @MainActor
 final class IslandController {
     private let model: IslandModel
     private let panel = IslandPanel()
+    private let sensor: PointerSensor
+    /// Only installed while the pointer is on the island, to notice it leaving.
     private var monitors: [Any] = []
-    /// Cached: the global mouse monitor fires on every pointer move on screen.
     private var hitRect = CGRect.zero
     private var settleTask: Task<Void, Never>?
 
     init(model: IslandModel) {
         self.model = model
+        sensor = PointerSensor(above: panel)
 
         let host = IslandHostingView(rootView: IslandRootView(model: model))
+        host.onSwipe = { [weak model] in model?.handleSwipe($0) }
         host.sizingOptions = []
         host.safeAreaRegions = []  // The notch would otherwise inset everything by its height.
         panel.contentView = host
 
         relayout()
         panel.orderFrontRegardless()
-        installMouseTracking()
+        sensor.onPointer = { [weak self] in self?.updatePointer() }
+        sensor.onClick = { [weak model] in model?.handleTap() }
+        trackHitRect()
+        updatePointer()
         observeEnvironment()
     }
 
@@ -96,7 +147,44 @@ final class IslandController {
 
     // MARK: Pointer
 
-    private func installMouseTracking() {
+    /// Follows the island's shape, and re-checks the pointer when the island changes
+    /// under a still cursor.
+    private func trackHitRect() {
+        hitRect = withObservationTracking {
+            model.hitRect
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.trackHitRect()
+                    self?.updatePointer()
+                }
+            }
+        }
+        if sensor.frame != hitRect { sensor.setFrame(hitRect, display: false) }
+    }
+
+    private func updatePointer() {
+        var inside = hitRect.contains(NSEvent.mouseLocation)
+        // Keep the island open while dragging (e.g. scrubbing) even if the pointer slips out.
+        if !inside, model.isHovering, NSEvent.pressedMouseButtons & 1 == 1 { inside = true }
+        setPointerInside(inside)
+        model.setHovering(inside)
+    }
+
+    /// Hands the pointer over between the sensor (waiting) and the island (in use).
+    private func setPointerInside(_ inside: Bool) {
+        if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
+        if inside {
+            if sensor.isVisible { sensor.orderOut(nil) }
+            installMonitors()
+        } else {
+            removeMonitors()
+            if !sensor.isVisible { sensor.orderFrontRegardless() }
+        }
+    }
+
+    private func installMonitors() {
+        guard monitors.isEmpty else { return }
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseDown, .leftMouseUp, .rightMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.updatePointer() }
@@ -109,31 +197,16 @@ final class IslandController {
         }) {
             monitors.append(local)
         }
-        trackHitRect()
     }
 
-    /// Re-checks the pointer when the island changes shape under a still cursor.
-    private func trackHitRect() {
-        hitRect = withObservationTracking {
-            model.hitRect
-        } onChange: { [weak self] in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self?.trackHitRect()
-                    self?.updatePointer()
-                }
-            }
-        }
+    private func removeMonitors() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors.removeAll()
     }
 
-    private func updatePointer() {
-        let point = NSEvent.mouseLocation
-        if !model.isHovering, panel.ignoresMouseEvents, !hitRect.contains(point) { return }
-        var inside = hitRect.contains(point)
-        // Keep the island open while dragging (e.g. scrubbing) even if the pointer slips out.
-        if !inside, model.isHovering, NSEvent.pressedMouseButtons & 1 == 1 { inside = true }
-        if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
-        model.setHovering(inside)
+    private func orderFront() {
+        panel.orderFrontRegardless()
+        if !model.isHovering { sensor.orderFrontRegardless() }
     }
 
     // MARK: Screens & spaces
@@ -150,7 +223,7 @@ final class IslandController {
                 try? await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled, let self else { return }
                 self.relayout()
-                self.panel.orderFrontRegardless()
+                self.orderFront()
             }
         }
     }
@@ -164,14 +237,14 @@ final class IslandController {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.panel.orderFrontRegardless() }
+            MainActor.assumeIsolated { self?.orderFront() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.relayout()
-                self?.panel.orderFrontRegardless()
+                self?.orderFront()
             }
         }
     }
