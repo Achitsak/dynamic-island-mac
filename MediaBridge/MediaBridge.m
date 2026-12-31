@@ -10,6 +10,7 @@
 // The process exits as soon as stdin closes (i.e. the app quit or crashed).
 
 #import <Foundation/Foundation.h>
+#import <ImageIO/ImageIO.h>
 #import <dlfcn.h>
 
 typedef void (*MRGetInfoFn)(dispatch_queue_t, void (^)(NSDictionary *));
@@ -35,6 +36,9 @@ static NSUInteger gLastArtworkHash = 0;
 static BOOL gHadArtwork = NO;
 static NSString *gLastLine = nil;
 static uint64_t gGeneration = 0;
+static NSTimer *gSafetyNet = nil;
+
+static const int kArtworkPixels = 256;  // The island never draws covers larger than this.
 
 enum { kCmdPlay = 0, kCmdPause = 1, kCmdToggle = 2, kCmdNext = 4, kCmdPrevious = 5 };
 
@@ -49,6 +53,36 @@ static void writeLine(NSDictionary *payload) {
     fwrite(json.bytes, 1, json.length, stdout);
     fputc('\n', stdout);
     fflush(stdout);
+}
+
+// Covers can be several megabytes; shrink them here so only a few kilobytes go
+// through the pipe. Returns the original if it can't be read or is small already.
+static NSData *shrinkArtwork(NSData *original) {
+    if (original.length < 32 * 1024) return original;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)original, NULL);
+    if (!source) return original;
+    NSDictionary *options = @{
+        (__bridge id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+        (__bridge id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+        (__bridge id)kCGImageSourceShouldCache : @NO,
+        (__bridge id)kCGImageSourceThumbnailMaxPixelSize : @(kArtworkPixels),
+    };
+    CGImageRef thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    CFRelease(source);
+    if (!thumbnail) return original;
+
+    NSMutableData *small = [NSMutableData data];
+    CGImageDestinationRef destination =
+        CGImageDestinationCreateWithData((__bridge CFMutableDataRef)small, CFSTR("public.jpeg"), 1, NULL);
+    BOOL written = NO;
+    if (destination) {
+        NSDictionary *quality = @{ (__bridge id)kCGImageDestinationLossyCompressionQuality : @0.9 };
+        CGImageDestinationAddImage(destination, thumbnail, (__bridge CFDictionaryRef)quality);
+        written = CGImageDestinationFinalize(destination);
+        CFRelease(destination);
+    }
+    CGImageRelease(thumbnail);
+    return written && small.length < original.length ? small : original;
 }
 
 static id valueFor(NSDictionary *info, NSString *suffix) {
@@ -75,28 +109,44 @@ static void emitSnapshot(NSDictionary *info, BOOL isPlaying, NSString *bundleID,
     if ([rate isKindOfClass:NSNumber.class]) out[@"rate"] = rate;
     if ([timestamp isKindOfClass:NSDate.class]) out[@"timestamp"] = @(timestamp.timeIntervalSince1970);
 
-    // Artwork is large, so only send it when it actually changes.
-    NSData *artwork = valueFor(info, @"ArtworkData");
+    // Artwork is large, so only send it when it actually changes. The app drops the
+    // cover when there is no title, so don't count it as sent in that case.
+    NSString *newArtwork = nil;
+    NSData *artwork = [out[@"title"] length] ? valueFor(info, @"ArtworkData") : nil;
     if ([artwork isKindOfClass:NSData.class] && artwork.length > 0) {
         NSUInteger hash = artwork.length;
         const uint8_t *bytes = artwork.bytes;
         for (NSUInteger i = 0; i < artwork.length; i += MAX(1, artwork.length / 512)) hash = hash * 31 + bytes[i];
         if (!gHadArtwork || hash != gLastArtworkHash) {
-            out[@"artwork"] = [artwork base64EncodedStringWithOptions:0];
+            newArtwork = [shrinkArtwork(artwork) base64EncodedStringWithOptions:0];
             gLastArtworkHash = hash;
             gHadArtwork = YES;
         }
         out[@"artworkId"] = @(hash);
     } else if (gHadArtwork) {
-        out[@"artwork"] = @"";
+        newArtwork = @"";
         gHadArtwork = NO;
     }
 
+    // Compared without the image itself: `artworkId` already stands for it.
     NSData *json = [NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingSortedKeys error:nil];
     NSString *line = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
-    if (!line || [line isEqualToString:gLastLine]) return;
+    if (!line || (!newArtwork && [line isEqualToString:gLastLine])) return;
     gLastLine = line;
+    if (newArtwork) out[@"artwork"] = newArtwork;
     writeLine(out);
+}
+
+static void refresh(void);
+
+// Safety net for players that do not post every change. Notifications do the real
+// work, so this only runs after a quiet spell, rarely when nothing is playing, and
+// lets the system coalesce the wake-up.
+static void armSafetyNet(BOOL isPlaying) {
+    [gSafetyNet invalidate];
+    NSTimeInterval interval = isPlaying ? 15 : 60;
+    gSafetyNet = [NSTimer scheduledTimerWithTimeInterval:interval repeats:NO block:^(NSTimer *t) { refresh(); }];
+    gSafetyNet.tolerance = interval / 3;
 }
 
 static void refresh(void) {
@@ -134,7 +184,10 @@ static void refresh(void) {
             NSNumber *rate = valueFor(info ?: @{}, @"PlaybackRate");
             playing = rate.doubleValue > 0;
         }
-        emitSnapshot(info ?: @{}, playing, bundleID, pid);
+        @autoreleasepool {
+            emitSnapshot(info ?: @{}, playing, bundleID, pid);
+            armSafetyNet(playing);
+        }
     });
 }
 
@@ -209,11 +262,8 @@ void di_stream(void *unused1, void *unused2) {
 
         writeLine(@{ @"type" : @"ready" });
         readCommands();
+        armSafetyNet(YES);
         refresh();
-        // Safety net for players that do not post every change. Notifications do the
-        // real work, so this stays slow and lets the system coalesce the wake-up.
-        NSTimer *safetyNet = [NSTimer scheduledTimerWithTimeInterval:15 repeats:YES block:^(NSTimer *t) { refresh(); }];
-        safetyNet.tolerance = 5;
         while (true) CFRunLoopRun();
     }
 }

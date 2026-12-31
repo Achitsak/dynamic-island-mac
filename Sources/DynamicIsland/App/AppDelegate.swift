@@ -7,7 +7,7 @@ extension Notification.Name {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var model: IslandModel!
     private var controller: IslandController!
     private var statusItem: NSStatusItem?
@@ -78,11 +78,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: SettingsView())
+            window.delegate = self
             window.center()
             settingsWindow = window
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Settings is rarely open, so don't keep its views in memory.
+    func windowWillClose(_ notification: Notification) {
+        guard notification.object as? NSWindow === settingsWindow else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.settingsWindow = nil } }
     }
 
     // MARK: Menu bar icon

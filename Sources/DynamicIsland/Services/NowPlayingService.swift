@@ -35,7 +35,6 @@ final class NowPlayingService {
 
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var input: FileHandle?
-    @ObservationIgnored private var buffer = Data()
     @ObservationIgnored private var stopping = false
     @ObservationIgnored private var restartDelay: TimeInterval = 1
     @ObservationIgnored private var pendingPlaying: (value: Bool, until: Date)?
@@ -117,16 +116,28 @@ final class NowPlayingService {
         process.standardInput = input
         process.standardError = FileHandle.nullDevice
 
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // Parsing and image decoding happen on the handler's queue; the main thread
+        // only sees finished updates. Both handlers check that they still belong to the
+        // current helper: turning Now Playing off and on replaces it.
+        let reader = HelperReader()
+        output.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
+            let updates = reader.updates(from: data)
+            guard !updates.isEmpty else { return }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.consume(data) }
+                MainActor.assumeIsolated {
+                    guard let self, let process, self.process === process else { return }
+                    updates.forEach(self.handle)
+                }
             }
         }
-        process.terminationHandler = { [weak self] _ in
+        process.terminationHandler = { [weak self] ended in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.processEnded() }
+                MainActor.assumeIsolated {
+                    guard let self, self.process === ended else { return }
+                    self.processEnded()
+                }
             }
         }
 
@@ -167,12 +178,12 @@ final class NowPlayingService {
         process?.terminate()
         process = nil
         input = nil
+        clear()
     }
 
     private func processEnded() {
         process = nil
         input = nil
-        buffer.removeAll()
         guard !stopping else { return }
         scheduleRestart()
     }
@@ -188,34 +199,27 @@ final class NowPlayingService {
         }
     }
 
-    private func consume(_ data: Data) {
-        buffer.append(data)
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            let line = buffer[buffer.startIndex..<newline]
-            buffer.removeSubrange(buffer.startIndex...newline)
-            guard !line.isEmpty,
-                  let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-            handle(object)
-        }
-    }
-
     // MARK: Updates
 
-    func handle(_ payload: [String: Any]) {
+    private func clear() {
+        if track != nil { track = nil }
+        if isPlaying { isPlaying = false }
+        setArtwork(nil)
+        pendingPlaying = nil
+        onChange?()
+    }
+
+    private func handle(_ update: HelperUpdate) {
+        let payload = update.payload
         guard payload["type"] as? String == "nowPlaying" else {
             if payload["type"] as? String == "ready" { restartDelay = 1 }
             return
         }
 
-        if let encoded = payload["artwork"] as? String {
-            updateArtwork(encoded.isEmpty ? nil : Data(base64Encoded: encoded))
-        }
+        if case .changed(let artwork) = update.artwork { setArtwork(artwork) }
 
         guard let title = payload["title"] as? String, !title.isEmpty else {
-            if track != nil { track = nil }
-            isPlaying = false
-            if artwork != nil { updateArtwork(nil) }
-            onChange?()
+            clear()
             return
         }
 
@@ -254,26 +258,10 @@ final class NowPlayingService {
         onChange?()
     }
 
-    private func updateArtwork(_ data: Data?) {
-        guard let data, let image = Self.thumbnail(from: data, maxPixels: 256) else {
-            artwork = nil
-            accent = .white
-            return
-        }
-        artwork = image
-        accent = ArtworkPalette.accent(for: image)
-    }
-
-    /// Covers can be 3000 px (36 MB decoded); the island never needs more than 256.
-    private static func thumbnail(from data: Data, maxPixels: Int) -> NSImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceShouldCacheImmediately: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
-              ] as CFDictionary) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    private func setArtwork(_ new: HelperUpdate.Artwork?) {
+        guard new != nil || artwork != nil else { return }
+        artwork = new.map { NSImage(cgImage: $0.image, size: NSSize(width: $0.image.width, height: $0.image.height)) }
+        accent = new?.accent ?? .white
     }
 
     private func updateApp(_ bundle: String) {
@@ -299,5 +287,58 @@ final class NowPlayingService {
             appIcon = nil
             appName = nil
         }
+    }
+}
+
+// MARK: - Helper output
+
+/// One line from the helper, with the cover already decoded.
+private struct HelperUpdate: @unchecked Sendable {
+    struct Artwork {
+        var image: CGImage
+        var accent: Color
+    }
+
+    enum ArtworkChange {
+        case unchanged
+        case changed(Artwork?)
+    }
+
+    var payload: [String: Any]
+    var artwork = ArtworkChange.unchanged
+}
+
+/// Turns the helper's output into updates. Only used from the pipe's own (serial) queue.
+private final class HelperReader: @unchecked Sendable {
+    private var buffer = Data()
+
+    func updates(from chunk: Data) -> [HelperUpdate] {
+        // Everything before the new chunk has been searched already.
+        guard let newline = chunk.lastIndex(of: 0x0A) else {
+            buffer.append(chunk)
+            return []
+        }
+        let complete = buffer + chunk[..<newline]
+        buffer = Data(chunk[chunk.index(after: newline)...])
+        return complete.split(separator: 0x0A).compactMap(Self.parse)
+    }
+
+    private static func parse(_ line: Data) -> HelperUpdate? {
+        guard var payload = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return nil }
+        guard let encoded = payload.removeValue(forKey: "artwork") as? String else { return HelperUpdate(payload: payload) }
+        return HelperUpdate(payload: payload, artwork: .changed(Data(base64Encoded: encoded).flatMap(decode)))
+    }
+
+    /// The helper already shrinks covers; the limit here is for the ones it couldn't.
+    private static func decode(_ data: Data) -> HelperUpdate.Artwork? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 256,
+              ] as CFDictionary) else { return nil }
+        return HelperUpdate.Artwork(image: image, accent: ArtworkPalette.accent(for: image))
     }
 }

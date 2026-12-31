@@ -31,7 +31,7 @@ fi
 echo "▸ Compiling media bridge…"
 clang -dynamiclib -fobjc-arc -O2 -arch arm64 -arch x86_64 \
   -mmacosx-version-min=14.0 \
-  -framework Foundation \
+  -framework Foundation -framework CoreGraphics -framework ImageIO \
   -o build/libMediaBridge.dylib MediaBridge/MediaBridge.m
 
 if [ ! -f build/AppIcon.icns ]; then

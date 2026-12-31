@@ -3,9 +3,7 @@ import SwiftUI
 
 /// Picks a vivid, readable accent colour from album art (for the waveform).
 enum ArtworkPalette {
-    static func accent(for image: NSImage) -> Color {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .white }
-
+    static func accent(for image: CGImage) -> Color {
         let side = 16
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
         let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
@@ -19,7 +17,7 @@ enum ArtworkPalette {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return false }
             context.interpolationQuality = .medium
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
             return true
         }
         guard drawn else { return .white }

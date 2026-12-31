@@ -6,6 +6,7 @@ final class BluetoothService: NSObject {
     var onEvent: ((_ name: String, _ symbol: String, _ connected: Bool) -> Void)?
 
     private var connectNotification: IOBluetoothUserNotification?
+    private var disconnectNotifications: [String: IOBluetoothUserNotification] = [:]
     private var startDate = Date()
 
     func start() {
@@ -17,8 +18,19 @@ final class BluetoothService: NSObject {
         )
     }
 
+    func stop() {
+        connectNotification?.unregister()
+        connectNotification = nil
+        disconnectNotifications.values.forEach { $0.unregister() }
+        disconnectNotifications.removeAll()
+    }
+
     @objc private func deviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        device.register(forDisconnectNotification: self, selector: #selector(deviceDisconnected(_:device:)))
+        let address = device.addressString ?? ""
+        disconnectNotifications[address]?.unregister()
+        disconnectNotifications[address] = device.register(
+            forDisconnectNotification: self, selector: #selector(deviceDisconnected(_:device:))
+        )
         // Registration replays devices that are already connected; don't announce those.
         guard Date().timeIntervalSince(startDate) > 3 else { return }
         onEvent?(Self.name(of: device), Self.symbol(for: device), true)
@@ -26,6 +38,7 @@ final class BluetoothService: NSObject {
 
     @objc private func deviceDisconnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
         notification.unregister()
+        disconnectNotifications[device.addressString ?? ""] = nil
         onEvent?(Self.name(of: device), Self.symbol(for: device), false)
     }
 
