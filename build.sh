@@ -55,6 +55,8 @@ relaunch() {
   pkill -x DynamicIsland 2>/dev/null || true
   # The app refuses to start while another copy is alive, so wait for it to exit.
   for _ in {1..50}; do pgrep -x DynamicIsland >/dev/null || break; sleep 0.1; done
+  # Launch Services can take a moment to notice that the old copy is gone.
+  for _ in {1..10}; do open "$1" 2>/dev/null && return; sleep 0.3; done
   open "$1"
 }
 
